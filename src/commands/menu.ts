@@ -91,25 +91,40 @@ async function runningMenu(client: ControlClient, info: DaemonInfo): Promise<Men
 }
 
 async function browse(client: ControlClient): Promise<void> {
-  const routes = await client.routes();
-  if (routes.length === 0) {
-    p.log.warn("No routes yet. Create one first.");
-    return;
+  let lastPath: string | undefined;
+  for (;;) {
+    const routes = await client.routes();
+    if (routes.length === 0) {
+      p.log.warn("No routes yet. Create one first.");
+      return;
+    }
+    const route = await pickRoute(routes, lastPath);
+    if (!route) return;
+    lastPath = route.path;
+    await setActiveFixture(client, route);
   }
+}
 
-  const routePath = await p.select({
-    message: "Pick a route",
+async function pickRoute(routes: RouteDto[], initialPath: string | undefined): Promise<RouteDto | undefined> {
+  const routePath = await p.autocomplete({
+    message: `Pick a route ${pc.dim("(Esc to go back)")}`,
+    placeholder: "type to filter",
+    initialValue: initialPath,
     options: routes.map((r) => ({ value: r.path, label: r.path, hint: summarizeActive(r) })),
+    filter: (search, option) => option.value.toLowerCase().includes(search.trim().toLowerCase()),
+    validate: (value) => (value === undefined ? "no route matches" : undefined),
   });
-  if (p.isCancel(routePath)) return;
+  if (p.isCancel(routePath)) return undefined;
+  return routes.find((r) => r.path === routePath);
+}
 
-  const route = routes.find((r) => r.path === routePath)!;
+async function setActiveFixture(client: ControlClient, route: RouteDto): Promise<void> {
   if (route.fixtures.length === 0) {
-    p.log.warn(`${routePath} has no valid fixture.\n${route.problems.join("\n")}`);
+    p.log.warn(`${route.path} has no valid fixture.\n${route.problems.join("\n")}`);
     return;
   }
   const fixture = await p.select({
-    message: `Set active fixture for ${routePath}`,
+    message: `Set active fixture for ${route.path}`,
     options: route.fixtures.map((f) => ({
       value: f.name,
       label: `${route.active[f.method] === f.name ? pc.green("● ") : "  "}${f.name}`,
@@ -118,8 +133,8 @@ async function browse(client: ControlClient): Promise<void> {
   });
   if (p.isCancel(fixture)) return;
 
-  const updated = await client.use(String(routePath), String(fixture));
-  p.log.success(`${routePath} → ${pc.green(String(fixture))}  (${summarizeActive(updated)})`);
+  const updated = await client.use(route.path, fixture);
+  p.log.success(`${route.path} → ${pc.green(fixture)}  (${summarizeActive(updated)})`);
 }
 
 async function viewLog(client: ControlClient): Promise<void> {
@@ -183,12 +198,12 @@ async function newFixture(fixturesDir: string): Promise<void> {
   p.log.success(`Created ${input.name} → ${pc.dim(file)}`);
 }
 
-function requireText(value: string): string | undefined {
-  return value && value.trim() ? undefined : "required";
+function requireText(value: string | undefined): string | undefined {
+  return value?.trim() ? undefined : "required";
 }
 
-function requirePath(value: string): string | undefined {
-  if (!value || !value.trim()) return "required";
+function requirePath(value: string | undefined): string | undefined {
+  if (!value?.trim()) return "required";
   return value.startsWith("/") ? undefined : "must start with /";
 }
 
